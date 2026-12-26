@@ -102,6 +102,15 @@ try {
         }
       }
   }
+  await page.goto(origin + '/404.html')
+  for (const [language, path] of [['zh-CN', '/'], ['en', '/en/']]) {
+    const home = page.locator('a[hreflang="' + language + '"]')
+    assert.equal(await home.getAttribute('href'), path)
+    await home.click()
+    assert.equal(new URL(page.url()).pathname, path)
+    assert.equal(await page.locator('html').getAttribute('lang'), language)
+    await page.goBack()
+  }
   for (const url of links) assert.equal((await fetch(url)).status, 200, url)
   assert.deepEqual(errors, [])
   console.log(links.size, 'local targets, 20 page checks, self-optical glass, language and clipboard OK')

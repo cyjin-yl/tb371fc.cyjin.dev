@@ -7,6 +7,22 @@ mkdirSync('dist')
 await import('./compile.mjs')
 copyFileSync('site.css', 'dist/site.css')
 copyFileSync('.proto/LICENSE', 'dist/proto-license.txt')
+// A top-level 404 disables the Pages fallback to the Chinese homepage for unknown routes.
+writeFileSync(
+  'dist/404.html',
+  `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>找不到页面 · Page not found · TB371FC</title><link rel="stylesheet" href="/site.css"></head>
+<body><main><section class="intro">
+  <span class="eyebrow">TB371FC / 404</span>
+  <h1>找不到页面</h1><p lang="en">Page not found</p>
+  <div class="actions"><a class="primary" href="/" hreflang="zh-CN">返回首页</a><a href="/en/" hreflang="en" lang="en">English home</a></div>
+</section></main></body></html>`,
+)
+writeFileSync(
+  'dist/_headers',
+  ['/site.js', '/site.css'].map((asset) => asset + '\n  Cache-Control: no-cache\n').join('\n'),
+)
 const gh = 'https://github.com/cyjin-yl/'
 const repos = [
   'tb371fc-index',
