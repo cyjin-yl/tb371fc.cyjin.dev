@@ -23,6 +23,8 @@ Edit paired translations in [content](content). Keep tablet, emulator, host and 
 
 The browser test serves dist on loopback. It checks both languages at mobile and desktop widths, navigation, local links, clipboard content, optical rendering and page errors. Set SHOTS to an existing directory to save homepage screenshots. The separate links command visits public GitHub destinations and needs network access.
 
-CI publishes a static artifact only. Serve its contents at the HTTPS origin root with index.html as the directory index. Keep 404 responses for missing paths and revalidate site.js and site.css on deploy. No server runtime or SPA rewrite is needed. DNS and TLS are managed separately.
+The Site workflow builds and tests pull requests and pushes to `main`. After a successful push build, a separate job publishes that run’s `tb371fc-static` artifact to `dist/` on the `pages` branch. A superseded build cannot replace a newer publication. Edit the source on `main`. The workflow owns `pages`.
+
+Connect Cloudflare Pages to this repository with `pages` as its production branch, no build command, and `dist` as its output directory. Disable preview branch builds. Bind `tb371fc.cyjin.dev` in Custom domains. The artifact includes `404.html` to preserve missing-route responses and `_headers` to revalidate the unversioned script and stylesheet. GitHub Actions needs no Cloudflare credential.
 
 Original site and text are [AGPL-3.0-only](LICENSE). The browser bundle includes MIT-licensed Proto-UI code. Preserve the generated proto-license.txt and the footer source link when deploying.

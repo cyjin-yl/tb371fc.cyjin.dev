@@ -29,3 +29,54 @@ jobs:
           name: tb371fc-static
           path: dist/
           if-no-files-found: error
+
+  pages:
+    name: Publish verified Pages assets
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'cyjin-yl/tb371fc.cyjin.dev'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: tb371fc-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tb371fc-static
+          path: dist
+      - name: Publish the tested site to the Pages production branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for path in index.html en/index.html 404.html site.css site.js proto-license.txt _headers; do
+            test -s "dist/$path"
+          done
+          git init --quiet -b pages
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config credential.helper '!gh auth git-credential'
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          refs=$(git ls-remote --heads origin main pages)
+          current=$(awk '$2 == "refs/heads/main" {print $1}' <<<"$refs")
+          test -n "$current"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo 'main advanced before publication. Leaving the newer revision in charge.'
+            exit 0
+          fi
+          prior=$(awk '$2 == "refs/heads/pages" {print $1}' <<<"$refs")
+          if [[ -n "$prior" ]]; then
+            git fetch --quiet --no-tags --depth=1 origin refs/heads/pages
+            test "$(git rev-parse FETCH_HEAD)" = "$prior"
+            test "$(git ls-tree --name-only FETCH_HEAD)" = dist
+            git update-ref refs/heads/pages "$prior"
+          fi
+          git add -- dist
+          if git diff --cached --quiet; then
+            echo 'The published site is unchanged.'
+            exit 0
+          fi
+          git commit --quiet -m "Publish $GITHUB_SHA"
+          git push origin HEAD:refs/heads/pages
