@@ -1,0 +1,15 @@
+{
+  "name": "tb371fc-guide",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "setup": "node setup.mjs",
+    "build": "node build.mjs",
+    "test": "node verify.mjs",
+    "links": "node external.mjs"
+  },
+  "dependencies": { "marked": "17.0.3" },
+  "devDependencies": { "playwright": "1.58.2" }
+}

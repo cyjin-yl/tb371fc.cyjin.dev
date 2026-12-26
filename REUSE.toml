@@ -1,0 +1,6 @@
+version = 1
+
+[[annotations]]
+path = ["*.mjs", "*.ts", "*.css", "*.json", "*.yaml", "*.sha", "*.md", "content/**", ".github/workflows/**", ".gitignore", "REUSE.toml"]
+SPDX-FileCopyrightText = "2026 cyjin-yl"
+SPDX-License-Identifier = "AGPL-3.0-only"
