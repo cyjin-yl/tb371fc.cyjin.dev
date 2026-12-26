@@ -1,0 +1,214 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>安装指南 · TB371FC</title><meta name="description" content="从备份 Android 恢复分区到启动 Fedora。"><link rel="stylesheet" href="/site.css"><script type="module" src="/site.js"></script></head>
+      <body><header><tb-panel><div class="bar"><a class="brand" href="/"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M6 15l4-5 3 3 4-5"/></svg> TB371FC</a><nav><a  href="/">总览</a><a  href="/hardware/">硬件支持</a><a aria-current="page" href="/install/">安装指南</a><a  href="/linux/">Linux 适配</a><a  href="/macos/">macOS 进展</a></nav><a class="language" href="/en/install/" hreflang="en"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20"/></svg> English</a></div></tb-panel></header>
+      <main><div class="article"><aside><strong>本页目录</strong><a href="#part-1">准备与整区备份</a><a href="#part-2">1 · 制作 Fedora 45 卡</a><a href="#part-3">2 · 核验九个资产</a><a href="#part-4">3 · 提取固件并组装镜像</a><a href="#part-5">4 · 刷入与首次启动</a><a href="#part-6">5 · 首次配置与验收</a><a href="#part-7">6 · 排障与安全回退</a></aside><article><span class="eyebrow">TB371FC &nbsp; / &nbsp; 2026.12.26</span><h1>安装指南</h1><blockquote>
+<p>只适用于 TB371FC。会清空整张 microSD 并替换 recovery_a。若无法读取整区、校验备份或用数据线重新进入 Fastboot，请在此停止。</p>
+</blockquote>
+<p>这是按发布包与源码整理的操作清单。请逐段执行，每个错误都必须先解决。本文的 Fastboot 整区拼装方案未经实机演练。</p>
+<h2 id="part-1">准备与整区备份</h2>
+<p>先备份个人数据。前提是已按设备官方流程解锁 bootloader（解锁可能清除数据），Android 已授权 USB 调试和 Magisk root。保持充足电量、稳定供电，准备可靠的 USB 数据线和可独立开机的 Linux 电脑。先实测电源键 + 音量上能进 Fastboot，并能从电脑识别后返回 Android。强制重启为电源键 + 音量下约 12 秒。</p>
+<p>只写 A 槽的恢复分区，让 Android 正常启动链保留。不要切槽、解锁 critical 或擦写 UFS 上的 boot、super、userdata、misc、modem 和引导固件。主机需 Bash、adb、fastboot、Git、gh、GNU 工具、Python 3、cpio、depmod、gzip、xz 和 zstd。以下从全新的私有目录开始，保留同一工作目录。</p>
+<pre><code class="language-sh">set -euo pipefail
+umask 077
+adb devices
+test &quot;$(adb exec-out getprop ro.boot.slot_suffix | tr -d &#39;\r\n&#39;)&quot; = _a
+adb shell &quot;su -c &#39;readlink -f /dev/block/by-name/recovery_a&#39;&quot;
+adb shell &quot;su -c &#39;blockdev --getsize64 /dev/block/by-name/recovery_a&#39;&quot;
+</code></pre>
+<p>只允许连接一台已授权设备。核对节点与大小 104857600 字节。若原恢复已被替换，这份备份仅代表当前状态。不要覆盖原厂副本。</p>
+<pre><code class="language-sh">test ! -e recovery_a.original
+adb exec-out &quot;su -c &#39;cat /dev/block/by-name/recovery_a&#39;&quot; &gt; recovery_a.original
+test &quot;$(stat -c %s recovery_a.original)&quot; = 104857600
+test &quot;$(tail -c 64 recovery_a.original | head -c 4)&quot; = AVBf
+sha256sum recovery_a.original &gt; original.sha256
+adb shell &quot;su -c &#39;sha256sum /dev/block/by-name/recovery_a&#39;&quot;
+cat original.sha256
+</code></pre>
+<p>两次摘要逐字一致才继续。另存一份镜像和校验单到独立的安全介质，断开该介质。保留本机副本用于回退。</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/device-testing.md">Device testing</a> · <a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/toolchain.md">Toolchain</a></p>
+<h2 id="part-2">1 · 制作 Fedora 45 卡</h2>
+<p>推荐高速卡（如 SanDisk Extreme）。先迁出 Android 采用式存储和应用。用 USB 读卡器，按型号、容量、可移除标记确认整盘，卸载其所有分区。需要 sgdisk、mkfs.exfat、partprobe、btrfs、zstd。</p>
+<pre><code class="language-sh">git clone --depth 1 https://github.com/cyjin-yl/tb371fc-index.git index
+gh release download fedora-45-latest -R cyjin-yl/tb371fc-index -D card
+(cd card &amp;&amp; sha256sum -c SHA256SUMS)
+cat card/fedora.conf
+lsblk -o NAME,TYPE,SIZE,MODEL,RM,MOUNTPOINTS
+</code></pre>
+<p>校验单仅覆盖压缩镜像。另核对 fedora.conf 的 PARTLABEL=fedora-root、btrfs 和 subvol=root,compress=zstd:1。把下方 /dev/sdX 换成卡的整盘路径，再按提示手动输入路径。选错会毁掉电脑磁盘。</p>
+<pre><code class="language-sh">sudo bash index/rootfs/install-card.sh /dev/sdX card
+sync
+lsblk -o NAME,SIZE,PARTLABEL,FSTYPE,LABEL /dev/sdX
+</code></pre>
+<p>重新插卡，核实 GPT 第一分区 tb371fc-card 为 8 GiB exFAT（卷标 TB371FC），第二分区 fedora-root 占其余空间。以下只读验证适用于 sdX 命名。mmcblkN 的分区后缀是 p1、p2。脚本已扩容 btrfs，不能用压缩包的摘要比较整分区。</p>
+<pre><code class="language-sh">mkdir check-card
+sudo mount -o ro /dev/sdX1 check-card
+sudo cmp card/fedora.conf check-card/tb371fc-linux/entries/fedora.conf
+sudo umount check-card
+sudo mount -o ro,subvol=root /dev/sdX2 check-card
+sudo ls -l check-card/sbin/init
+sudo umount check-card
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/rootfs/install-card.sh">install-card.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/rootfs-guide.md">Rootfs</a> · <a href="https://github.com/cyjin-yl/tb371fc-index/releases/tag/fedora-45-latest">Fedora 45</a></p>
+<h2 id="part-3">2 · 核验九个资产</h2>
+<p>发布标签 v7.3.11-tb371fc.97 指向 2dac663。用独立目录保存所有九项，避免和卡镜像的同名清单混淆。先核对清单自身的发布摘要，再验其余八项。</p>
+<pre><code class="language-sh">tag=v7.3.11-tb371fc.97
+git clone --depth 1 --branch &quot;$tag&quot; https://github.com/cyjin-yl/tb371fc-mainline.git linux
+gh release download &quot;$tag&quot; -R cyjin-yl/tb371fc-mainline -D assets
+(cd assets &amp;&amp; echo &#39;e00ccbb80f23d311894782e46bd6fd8425a914bebe56032d2df0162a02460e23  SHA256SUMS&#39; | sha256sum -c - &amp;&amp; sha256sum -c SHA256SUMS)
+mkdir out
+tar --zstd -xf assets/linux-7.3.11-tb371fc-0097-aarch64.tar.zst -C out
+cat out/include/config/kernel.release
+grep -x CONFIG_MODULE_SIG_FORCE=y out/.config
+</code></pre>
+<p>目录应含以下文件。src.rpm 供审计或重建，平板安装 aarch64 包。</p>
+<pre><code class="language-text">linux-7.3.11-tb371fc-0097-aarch64.tar.zst
+tb-bootmenu-aarch64
+tb-sensors-aarch64
+hexagonrpc-0.5.0-2.src.rpm
+hexagonrpc-0.5.0-2.tb371fc1.aarch64.rpm
+libfprint-1.94.100-1.fc45.src.rpm
+libfprint-1.94.100-1.fc45.tb371fc1.aarch64.rpm
+THIRD-PARTY-LICENSES.txt
+SHA256SUMS
+</code></pre>
+<h2 id="part-4">3 · 提取固件并组装镜像</h2>
+<p>仍在 Android。主机准备包含清单所需文件的 linux-firmware 树和静态 AArch64 BusyBox，后者放在当前目录并命名 busybox。脚本通过 root 读取本机厂商文件。若扬声器版本检测失败，查本机功放容器，不能猜 QS 或 YC。若没有生成地址文件，请在 Android 开启一次蓝牙后重试。</p>
+<pre><code class="language-sh">linux/tools/extract-firmware.sh /usr/lib/firmware fw
+test -s fw.bd-address
+linux/tools/extract-sensors.sh sensors
+mkdir goodix
+for f in goodixfp.mdt goodixfp.b0{0..7}; do
+  adb exec-out &quot;su -c &#39;cat /vendor/firmware_mnt/image/$f&#39;&quot; &gt; &quot;goodix/$f&quot;
+  test &quot;$(stat -c %s &quot;goodix/$f&quot;)&quot; = &quot;$(adb exec-out &quot;su -c &#39;stat -c %s /vendor/firmware_mnt/image/$f&#39;&quot; | tr -d &#39;\r\n&#39;)&quot;
+done
+BUSYBOX=&quot;$PWD/busybox&quot; BOOTMENU=&quot;$PWD/assets/tb-bootmenu-aarch64&quot; FIRMWARE=&quot;$PWD/fw&quot; linux/tools/mkramdisk.sh out ramdisk.cpio.gz
+BDADDR=&quot;$PWD/fw.bd-address&quot; linux/tools/mkimage.sh out ramdisk.cpio.gz tb371fc-recovery.img
+sha256sum tb371fc-recovery.img &gt; image.sha256
+</code></pre>
+<p>BDADDR 是地址文件路径。mkimage.sh 内部调用 dtb-set-bdaddr.py DTB ADDRESS_FILE OUT_DTB，更新唯一的六字节属性。XX:XX:XX:XX:XX:XX 仅表示格式。不要公开地址、固件、校准数据、镜像或原始日志。私下将 linux、assets、sensors 和 goodix 复制到 Fedora 用户目录的同一工作文件夹，保留相对位置并重新核验资产。</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/extract-firmware.sh">extract-firmware.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/extract-sensors.sh">extract-sensors.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/mkramdisk.sh">mkramdisk.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/dtb-set-bdaddr.py">dtb-set-bdaddr.py</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/mkimage.sh">mkimage.sh</a></p>
+<h2 id="part-5">4 · 刷入与首次启动</h2>
+<p>mkimage.sh 限制为 99 MiB。分区末尾两块 4 KiB 保存菜单设置和 AVB 页脚。为避免 Fastboot 清掉短镜像后的尾部，先在电脑上用备份副本组装整区文件。保留页脚不代表厂商签名仍有效。</p>
+<pre><code class="language-sh">sha256sum -c original.sha256
+sha256sum -c image.sha256
+test &quot;$(head -c 8 tb371fc-recovery.img)&quot; = &#39;ANDROID!&#39;
+test &quot;$(stat -c %s tb371fc-recovery.img)&quot; -le 103809024
+cp --reflink=never recovery_a.original recovery_a.full
+dd if=tb371fc-recovery.img of=recovery_a.full conv=notrunc,fsync bs=1M
+cmp -n &quot;$(stat -c %s tb371fc-recovery.img)&quot; tb371fc-recovery.img recovery_a.full
+cmp &lt;(tail -c 8192 recovery_a.original) &lt;(tail -c 8192 recovery_a.full)
+sha256sum recovery_a.full
+adb reboot bootloader
+fastboot devices
+fastboot getvar current-slot
+fastboot getvar partition-size:recovery_a
+</code></pre>
+<blockquote>
+<p>确认是同一台设备、已解锁、槽位 a，大小 0x6400000。任何未知或不符都停止。禁止 erase。</p>
+</blockquote>
+<pre><code class="language-sh">fastboot flash recovery_a recovery_a.full &amp;&amp; fastboot reboot
+</code></pre>
+<p>等 Android 完成启动，先整区读回。cmp 必须无差异。若失败，保留原备份，停止尝试启动新镜像，按第 6 步恢复。插入已验证的卡，拒绝 Android 的格式化提示。</p>
+<pre><code class="language-sh">adb wait-for-device
+test &quot;$(adb exec-out getprop sys.boot_completed | tr -d &#39;\r\n&#39;)&quot; = 1
+adb exec-out &quot;su -c &#39;cat /dev/block/by-name/recovery_a&#39;&quot; &gt; readback.img
+cmp recovery_a.full readback.img
+test &quot;$(tail -c 64 readback.img | head -c 4)&quot; = AVBf
+adb reboot recovery
+</code></pre>
+<p>tb-bootmenu 选择 Fedora Linux 45，完成 GNOME 初始化。选择 Android 返回原系统。卡只提供用户空间，菜单从 RAM 只读提供同一构建的模块与固件。dnf 只更新用户空间。</p>
+<h3>已有 Fedora 的升级分支</h3>
+<p>仅在已启动的平板 Fedora 上运行。将短镜像和主机生成的 image.sha256 一起传入，退出包管理器，确认 /mnt/sd/tb371fc-linux/entries/fedora.conf 存在，另存好旧备份。脚本在镜像旁备份整区，校验写入与页脚，失败时尝试还原，成功后自动重启一次进入 Fedora。若还原失败不要重启。</p>
+<pre><code class="language-sh">sha256sum -c image.sha256
+sudo linux/tools/flash-from-fedora.sh tb371fc-recovery.img &quot;$(cut -d&#39; &#39; -f1 image.sha256)&quot;
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/flash-from-fedora.sh">flash-from-fedora.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/tb-bootmenu/README.md">tb-bootmenu</a></p>
+<h2 id="part-6">5 · 首次配置与验收</h2>
+<p>在平板 Fedora 上进入步骤 3 的工作文件夹。先确认内核版本为 7.3.11-tb371fc，污染位为 0，强制签名为 y。使用 Linux 实际的 tainted 文件。</p>
+<pre><code class="language-sh">uname -r
+cat /proc/sys/kernel/tainted
+zgrep &#39;^CONFIG_MODULE_SIG_FORCE=y&#39; /proc/config.gz
+getenforce
+</code></pre>
+<h3>SELinux</h3>
+<p>制卡脚本的 Fedora 根镜像默认禁用 SELinux。若已是 Enforcing，跳过切换。若为 Disabled，先打标签再装策略，并重启回 Fedora。若出现 Relabeling，等自动重启完成。</p>
+<pre><code class="language-sh">sudo linux/settings/selinux/install.sh label
+sudo linux/settings/selinux/install.sh on
+</code></pre>
+<p>在 Permissive 下操作音频、相机、传感器和挂起。查清并解决 AVC，列表清空后再强制执行，确认 Enforcing。每装一组外设都复查。</p>
+<pre><code class="language-sh">sudo linux/settings/selinux/install.sh check
+sudo linux/settings/selinux/install.sh enforce
+getenforce
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/selinux.md">SELinux</a></p>
+<h3>传感器、旋转与合盖</h3>
+<p>只在确认上述内核后解除服务屏蔽。安装器会切换目录，务必使用绝对路径。先确认五类传感器可用，再校验横屏 normal 和合盖 near，最后接入合盖开关。</p>
+<pre><code class="language-sh">sudo systemctl unmask hexagonrpcd-sdsp iio-sensor-proxy
+sudo linux/settings/sensors/install.sh files &quot;$PWD/sensors&quot;
+sudo linux/settings/sensors/install.sh packages
+sudo linux/settings/sensors/install.sh hub &quot;$PWD/assets/tb-sensors-aarch64&quot; &quot;$PWD/assets/hexagonrpc-0.5.0-2.tb371fc1.aarch64.rpm&quot;
+sudo tb-sensors wait 40 hall accel gyro mag ambient_light
+</code></pre>
+<p>分别执行 monitor-sensor 和 sudo tb-sensors lid --print，观察后用 Ctrl+C 结束。确认无误后运行 sudo linux/settings/sensors/install.sh cover，按它打印的用户服务命令操作。反复崩溃时停止 hexagonrpcd-sdsp，查看 journalctl -u hexagonrpcd-sdsp，避免反复重启 DSP。</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/sensors.md">FastRPC / SLPI</a></p>
+<h3>指纹、输入与振动</h3>
+<p>使用本机 goodixfp.mdt 和 b00 到 b07。保留密码登录。只在确认 Linux 已录入目标手指后验证，Android 的注册数据不能作为 Linux 凭据。</p>
+<pre><code class="language-sh">sudo install -d /usr/lib/firmware/lenovo/tb371fc
+sudo install -m 0644 goodix/goodixfp.* /usr/lib/firmware/lenovo/tb371fc/
+sudo dnf5 install ./assets/libfprint-1.94.100-1.fc45.tb371fc1.aarch64.rpm fprintd
+sudo install -D -m 0644 linux/userspace/libfprint-tb371fc/fprintd-tb371fc.conf /usr/lib/systemd/system/fprintd.service.d/tb371fc.conf
+sudo systemctl daemon-reload
+fprintd-list &quot;$USER&quot;
+</code></pre>
+<p>通过 GNOME 用户设置录入，运行 fprintd-verify 验证匹配和拒绝，再按上游说明启用锁屏。接管已有模板的 tb371fc-fp-adopt 需另行构建。厂商匹配参数不随包发布。Fedora 覆盖自定义 RPM 后需重新检查版本。</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/userspace/libfprint-tb371fc/README.md">libfprint</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/fingerprint.md">Goodix</a></p>
+<p>在四角触摸、画连续笔迹、切换刷新率，确认无二次旋转。测试键盘输入、合盖息屏和开盖锁屏。先用下列短脉冲测试马达，应用触觉再安装 feedbackd 和设备规则。</p>
+<pre><code class="language-sh">sudo python3 linux/tools/rumble.py 200
+sudo dnf install feedbackd
+sudo install -m 0644 linux/settings/haptics/udev/72-tb371fc-haptics.rules /etc/udev/rules.d/
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/haptics.md">FF_RUMBLE</a></p>
+<h3>NPU230 · npuc · ggml</h3>
+<p>加载签名模块，检查设备读写权限。不要打开会污染内核的 debug_map_at。npuc 和 ggml 插件需另外构建。</p>
+<pre><code class="language-sh">sudo modprobe npucc-sm8250
+sudo modprobe qcom_npu
+ls -l /dev/accel/accel0
+</code></pre>
+<p>在构建机的 linux/npu/compiler 目录，用支持 2024 edition 的 Rust 生成实例。将静态 npuc 和完整的 cases/kv2_16 目录复制到平板。</p>
+<pre><code class="language-sh">rustup target add aarch64-unknown-linux-musl
+RUSTFLAGS=&quot;-C linker=rust-lld&quot; cargo build --release --target aarch64-unknown-linux-musl
+cargo run --release --example transformer_kv -- cases
+</code></pre>
+<p>平板上把 npuc 放入 PATH，在 kv2_16 内运行。先确认 compile 输出与此版本案例哈希相符。要求 20 步反馈逐字节匹配，内核无新 SMMU 错误或 AVC。</p>
+<pre><code class="language-sh">npuc compile graph.txt plan
+timeout 15 npuc check graph.txt 5c66708a0a7de948 --feedback in0,in1,in2,in3,in4
+</code></pre>
+<p>按下方 ggml 构建说明设置 GGML_SRC，在 linux/npu/ggml-backend 运行 ./build.sh aarch64。将测试程序、插件及匹配的共享库一起传入，在其目录执行。检查调度器分配和余弦误差。软件参考模式不能作为硬件结果。</p>
+<pre><code class="language-sh">unset GGML_QCOM_NPU_REFERENCE
+timeout 30 ./ggml-npu-test ./libggml-qcom-npu.so verify
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/npu.md">NPU230</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/npu/compiler/README.md">npuc</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/ggml-backend.md">ggml</a></p>
+<h2 id="part-7">6 · 排障与安全回退</h2>
+<ul>
+<li><p>只有 Android 选项时，检查 exFAT 上的 entries/fedora.conf 和 btrfs 子卷。切勿向整卡跑写入基准。</p>
+</li>
+<li><p>模块签名失败时，重新用同一包的 Image、DTB 和模块构建，检查 /usr/lib/modules 的只读挂载。不要禁用签名。</p>
+</li>
+<li><p>标签或策略阻塞登录时，先等待重标记。临时在卡的 fedora.conf 添加单独一行 options enforcing=0，修复后移除，复查 Enforcing。</p>
+</li>
+<li><p>选 Android 又回菜单时，misc 开头可能残留 boot-recovery。菜单只处理无参数的裸请求。下列命令只读，若有状态或参数请停止并查上游诊断，不要手动清零。</p>
+</li>
+</ul>
+<pre><code class="language-sh">sudo head -c 32 /dev/disk/by-partlabel/misc | tr -d &#39;\0&#39;
+</code></pre>
+<p>恢复原状时，在电脑原工作目录核验备份，进 Fastboot 后再次确认设备、A 槽与分区大小。仅在三者都正确时运行恢复命令。</p>
+<pre><code class="language-sh">sha256sum -c original.sha256
+fastboot devices
+fastboot getvar current-slot
+fastboot getvar partition-size:recovery_a
+</code></pre>
+<pre><code class="language-sh">sha256sum -c original.sha256 &amp;&amp; fastboot flash recovery_a recovery_a.original &amp;&amp; fastboot reboot
+</code></pre>
+<p>回到 Android 后重新执行整区读回，改用 cmp recovery_a.original readback.img。若不一致，不要再试其他槽或分区。保留备份和脱敏后的错误信息。</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/pitfalls.md">Pitfalls</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/debugging.md">Debugging</a></p>
+</article></div></main><footer><h2>源代码与发布</h2><div><a href="https://github.com/cyjin-yl/tb371fc-index">tb371fc-index<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/tb371fc-mainline">tb371fc-mainline<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/TB371FC-6.12">TB371FC-6.12<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/UniXNU-tb371fc">UniXNU-tb371fc<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/sosetta">sosetta<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/qemu-tb371fc">qemu-tb371fc<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/tb371fc-mainline/releases/tag/v7.3.11-tb371fc.97">v7.3.11-tb371fc.97 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a></div>
+      <small>2026-12-26 &nbsp; · &nbsp; <a href="https://github.com/cyjin-yl/tb371fc.cyjin.dev">本站源码 · AGPL-3.0-only</a> &nbsp; · &nbsp; <a href="/proto-license.txt">Proto-UI · MIT</a></small></footer></body></html>

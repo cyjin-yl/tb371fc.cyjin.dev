@@ -1,0 +1,214 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Installation · TB371FC</title><meta name="description" content="Back up recovery and boot Fedora from microSD."><link rel="stylesheet" href="/site.css"><script type="module" src="/site.js"></script></head>
+      <body><header><tb-panel><div class="bar"><a class="brand" href="/en/"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M6 15l4-5 3 3 4-5"/></svg> TB371FC</a><nav><a  href="/en/">Overview</a><a  href="/en/hardware/">Hardware</a><a aria-current="page" href="/en/install/">Installation</a><a  href="/en/linux/">Linux</a><a  href="/en/macos/">macOS</a></nav><a class="language" href="/install/" hreflang="zh-CN"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20"/></svg> 中文</a></div></tb-panel></header>
+      <main><div class="article"><aside><strong>On this page</strong><a href="#part-1">Prepare and back up recovery</a><a href="#part-2">1 · Write the Fedora 45 card</a><a href="#part-3">2 · Verify all nine assets</a><a href="#part-4">3 · Extract firmware and pack the image</a><a href="#part-5">4 · Flash and boot</a><a href="#part-6">5 · Configure and verify Fedora</a><a href="#part-7">6 · Diagnose and restore</a></aside><article><span class="eyebrow">TB371FC &nbsp; / &nbsp; 2026.12.26</span><h1>Installation</h1><blockquote>
+<p>TB371FC only. Installation erases the entire microSD and replaces recovery_a. Stop if you cannot read the partition, verify a backup or reconnect in Fastboot over USB.</p>
+</blockquote>
+<p>This procedure follows the release and source. Run one block at a time and resolve every error before proceeding. The full-partition Fastboot method below has not been rehearsed on hardware.</p>
+<h2 id="part-1">Prepare and back up recovery</h2>
+<p>Back up personal data first. Start with the bootloader unlocked using the device-specific procedure, which may wipe data. Authorize USB debugging and Magisk root on Android. Charge fully, keep power stable and use a known data cable with a separate Linux computer. Rehearse Power + Volume Up, confirm Fastboot detection and return to Android. Hold Power + Volume Down for about 12 seconds to force a reboot.</p>
+<p>Only replace recovery on slot A to keep the normal Android boot path. Never switch slots, unlock critical partitions or erase or write boot, super, userdata, misc, modem or boot firmware on UFS. Use Bash, adb, fastboot, Git, gh, GNU tools, Python 3, cpio, depmod, gzip, xz and zstd. Work in a fresh private directory and keep it throughout.</p>
+<pre><code class="language-sh">set -euo pipefail
+umask 077
+adb devices
+test &quot;$(adb exec-out getprop ro.boot.slot_suffix | tr -d &#39;\r\n&#39;)&quot; = _a
+adb shell &quot;su -c &#39;readlink -f /dev/block/by-name/recovery_a&#39;&quot;
+adb shell &quot;su -c &#39;blockdev --getsize64 /dev/block/by-name/recovery_a&#39;&quot;
+</code></pre>
+<p>Connect one authorized tablet. Confirm the resolved device and exactly 104857600 bytes. A previously modified recovery gives you a snapshot of that state only. Preserve your original stock copy.</p>
+<pre><code class="language-sh">test ! -e recovery_a.original
+adb exec-out &quot;su -c &#39;cat /dev/block/by-name/recovery_a&#39;&quot; &gt; recovery_a.original
+test &quot;$(stat -c %s recovery_a.original)&quot; = 104857600
+test &quot;$(tail -c 64 recovery_a.original | head -c 4)&quot; = AVBf
+sha256sum recovery_a.original &gt; original.sha256
+adb shell &quot;su -c &#39;sha256sum /dev/block/by-name/recovery_a&#39;&quot;
+cat original.sha256
+</code></pre>
+<p>Compare both digests character for character. Put a second verified copy of the image and checksum on independent secure storage, disconnect it and keep the host copy for rollback.</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/device-testing.md">Device testing</a> · <a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/toolchain.md">Toolchain</a></p>
+<h2 id="part-2">1 · Write the Fedora 45 card</h2>
+<p>Use a fast card such as SanDisk Extreme. Migrate adopted storage and apps first. Use a USB reader and identify the whole disk by model, capacity and removable flag. Unmount every partition. Install sgdisk, mkfs.exfat, partprobe, btrfs and zstd.</p>
+<pre><code class="language-sh">git clone --depth 1 https://github.com/cyjin-yl/tb371fc-index.git index
+gh release download fedora-45-latest -R cyjin-yl/tb371fc-index -D card
+(cd card &amp;&amp; sha256sum -c SHA256SUMS)
+cat card/fedora.conf
+lsblk -o NAME,TYPE,SIZE,MODEL,RM,MOUNTPOINTS
+</code></pre>
+<p>The manifest covers only the compressed image. Check fedora.conf separately for PARTLABEL=fedora-root, btrfs and subvol=root,compress=zstd:1. Replace /dev/sdX with the whole card and retype its path at the prompt. A wrong choice destroys a host disk.</p>
+<pre><code class="language-sh">sudo bash index/rootfs/install-card.sh /dev/sdX card
+sync
+lsblk -o NAME,SIZE,PARTLABEL,FSTYPE,LABEL /dev/sdX
+</code></pre>
+<p>Reinsert the card. Expect GPT with 8 GiB exFAT tb371fc-card (label TB371FC), then btrfs fedora-root using the remaining space. The read-only check assumes sdX naming. Use p1 and p2 on mmcblkN. The installer grows btrfs, so the compressed digest cannot verify the whole partition.</p>
+<pre><code class="language-sh">mkdir check-card
+sudo mount -o ro /dev/sdX1 check-card
+sudo cmp card/fedora.conf check-card/tb371fc-linux/entries/fedora.conf
+sudo umount check-card
+sudo mount -o ro,subvol=root /dev/sdX2 check-card
+sudo ls -l check-card/sbin/init
+sudo umount check-card
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/rootfs/install-card.sh">install-card.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/rootfs-guide.md">Rootfs</a> · <a href="https://github.com/cyjin-yl/tb371fc-index/releases/tag/fedora-45-latest">Fedora 45</a></p>
+<h2 id="part-3">2 · Verify all nine assets</h2>
+<p>Release v7.3.11-tb371fc.97 points to 2dac663. Keep all nine files together, separate from the card manifest. Check the published digest of the manifest first, then all eight entries.</p>
+<pre><code class="language-sh">tag=v7.3.11-tb371fc.97
+git clone --depth 1 --branch &quot;$tag&quot; https://github.com/cyjin-yl/tb371fc-mainline.git linux
+gh release download &quot;$tag&quot; -R cyjin-yl/tb371fc-mainline -D assets
+(cd assets &amp;&amp; echo &#39;e00ccbb80f23d311894782e46bd6fd8425a914bebe56032d2df0162a02460e23  SHA256SUMS&#39; | sha256sum -c - &amp;&amp; sha256sum -c SHA256SUMS)
+mkdir out
+tar --zstd -xf assets/linux-7.3.11-tb371fc-0097-aarch64.tar.zst -C out
+cat out/include/config/kernel.release
+grep -x CONFIG_MODULE_SIG_FORCE=y out/.config
+</code></pre>
+<p>Expect these files. Keep source RPMs for review or rebuilding. Install the aarch64 packages on the tablet.</p>
+<pre><code class="language-text">linux-7.3.11-tb371fc-0097-aarch64.tar.zst
+tb-bootmenu-aarch64
+tb-sensors-aarch64
+hexagonrpc-0.5.0-2.src.rpm
+hexagonrpc-0.5.0-2.tb371fc1.aarch64.rpm
+libfprint-1.94.100-1.fc45.src.rpm
+libfprint-1.94.100-1.fc45.tb371fc1.aarch64.rpm
+THIRD-PARTY-LICENSES.txt
+SHA256SUMS
+</code></pre>
+<h2 id="part-4">3 · Extract firmware and pack the image</h2>
+<p>Stay in Android. Prepare a linux-firmware tree with the required files and place a static AArch64 BusyBox named busybox in this directory. The scripts use root to read this tablet’s files. If amplifier detection fails, check its actual tuning container before selecting QS or YC. If the address file is missing, turn on Bluetooth in Android once and retry.</p>
+<pre><code class="language-sh">linux/tools/extract-firmware.sh /usr/lib/firmware fw
+test -s fw.bd-address
+linux/tools/extract-sensors.sh sensors
+mkdir goodix
+for f in goodixfp.mdt goodixfp.b0{0..7}; do
+  adb exec-out &quot;su -c &#39;cat /vendor/firmware_mnt/image/$f&#39;&quot; &gt; &quot;goodix/$f&quot;
+  test &quot;$(stat -c %s &quot;goodix/$f&quot;)&quot; = &quot;$(adb exec-out &quot;su -c &#39;stat -c %s /vendor/firmware_mnt/image/$f&#39;&quot; | tr -d &#39;\r\n&#39;)&quot;
+done
+BUSYBOX=&quot;$PWD/busybox&quot; BOOTMENU=&quot;$PWD/assets/tb-bootmenu-aarch64&quot; FIRMWARE=&quot;$PWD/fw&quot; linux/tools/mkramdisk.sh out ramdisk.cpio.gz
+BDADDR=&quot;$PWD/fw.bd-address&quot; linux/tools/mkimage.sh out ramdisk.cpio.gz tb371fc-recovery.img
+sha256sum tb371fc-recovery.img &gt; image.sha256
+</code></pre>
+<p>BDADDR points to a file. mkimage.sh calls dtb-set-bdaddr.py DTB ADDRESS_FILE OUT_DTB to patch the single six-byte property. XX:XX:XX:XX:XX:XX illustrates the format only. Keep addresses, calibration, firmware, images and raw logs private. Transfer linux, assets, sensors and goodix privately to one working folder under your Fedora account, preserving relative paths. Recheck the assets there.</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/extract-firmware.sh">extract-firmware.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/extract-sensors.sh">extract-sensors.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/mkramdisk.sh">mkramdisk.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/dtb-set-bdaddr.py">dtb-set-bdaddr.py</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/mkimage.sh">mkimage.sh</a></p>
+<h2 id="part-5">4 · Flash and boot</h2>
+<p>mkimage.sh caps the image at 99 MiB. The last two 4 KiB blocks contain settings and the AVB footer. To avoid relying on Fastboot preserving bytes after a short write, assemble a full partition file on the host from a copy of the backup. Keeping the footer does not restore vendor signature validity.</p>
+<pre><code class="language-sh">sha256sum -c original.sha256
+sha256sum -c image.sha256
+test &quot;$(head -c 8 tb371fc-recovery.img)&quot; = &#39;ANDROID!&#39;
+test &quot;$(stat -c %s tb371fc-recovery.img)&quot; -le 103809024
+cp --reflink=never recovery_a.original recovery_a.full
+dd if=tb371fc-recovery.img of=recovery_a.full conv=notrunc,fsync bs=1M
+cmp -n &quot;$(stat -c %s tb371fc-recovery.img)&quot; tb371fc-recovery.img recovery_a.full
+cmp &lt;(tail -c 8192 recovery_a.original) &lt;(tail -c 8192 recovery_a.full)
+sha256sum recovery_a.full
+adb reboot bootloader
+fastboot devices
+fastboot getvar current-slot
+fastboot getvar partition-size:recovery_a
+</code></pre>
+<blockquote>
+<p>Confirm the same unlocked tablet, slot a and size 0x6400000. Stop on unknown or conflicting values. Never erase.</p>
+</blockquote>
+<pre><code class="language-sh">fastboot flash recovery_a recovery_a.full &amp;&amp; fastboot reboot
+</code></pre>
+<p>Wait for Android to finish booting. Read back the whole partition. Require a clean cmp. On failure preserve the backup and restore in step 6 before attempting the new boot. Insert the verified card and decline any Android format prompt.</p>
+<pre><code class="language-sh">adb wait-for-device
+test &quot;$(adb exec-out getprop sys.boot_completed | tr -d &#39;\r\n&#39;)&quot; = 1
+adb exec-out &quot;su -c &#39;cat /dev/block/by-name/recovery_a&#39;&quot; &gt; readback.img
+cmp recovery_a.full readback.img
+test &quot;$(tail -c 64 readback.img | head -c 4)&quot; = AVBf
+adb reboot recovery
+</code></pre>
+<p>Choose Fedora Linux 45 in tb-bootmenu and complete GNOME Initial Setup. Choose Android to return. The card supplies userspace. The menu lends matching modules and firmware read-only from RAM. Use dnf for userspace updates.</p>
+<h3>Upgrading from Fedora instead</h3>
+<p>On a running Fedora tablet only, transfer the short image and host-generated image.sha256. Finish package transactions, check /mnt/sd/tb371fc-linux/entries/fedora.conf and save earlier backups separately. The script backs up beside the image, checks readback and footer, attempts restoration on mismatch and reboots into Fedora on success. Do not reboot after a failed restore.</p>
+<pre><code class="language-sh">sha256sum -c image.sha256
+sudo linux/tools/flash-from-fedora.sh tb371fc-recovery.img &quot;$(cut -d&#39; &#39; -f1 image.sha256)&quot;
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/flash-from-fedora.sh">flash-from-fedora.sh</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/tools/tb-bootmenu/README.md">tb-bootmenu</a></p>
+<h2 id="part-6">5 · Configure and verify Fedora</h2>
+<p>In Fedora on the tablet, open the working folder from step 3. Expect 7.3.11-tb371fc, a taint mask of 0 and forced signatures set to y. Linux exposes the mask as tainted.</p>
+<pre><code class="language-sh">uname -r
+cat /proc/sys/kernel/tainted
+zgrep &#39;^CONFIG_MODULE_SIG_FORCE=y&#39; /proc/config.gz
+getenforce
+</code></pre>
+<h3>SELinux</h3>
+<p>The Fedora builder sets SELinux to disabled. Skip conversion on an enforcing root. If disabled, label files before installing policy, then reboot into Fedora. Allow any relabel and automatic restart to finish.</p>
+<pre><code class="language-sh">sudo linux/settings/selinux/install.sh label
+sudo linux/settings/selinux/install.sh on
+</code></pre>
+<p>In permissive mode exercise audio, cameras, sensors and suspend. Resolve AVCs before enforcing. Require an empty list and then Enforcing. Repeat the check after each subsystem change.</p>
+<pre><code class="language-sh">sudo linux/settings/selinux/install.sh check
+sudo linux/settings/selinux/install.sh enforce
+getenforce
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/selinux.md">SELinux</a></p>
+<h3>Sensors, rotation and lid</h3>
+<p>Unmask services only after confirming the kernel above. The installer changes directories, so use absolute paths. Require five sensors, normal landscape orientation and a near reading on close before enabling the lid switch.</p>
+<pre><code class="language-sh">sudo systemctl unmask hexagonrpcd-sdsp iio-sensor-proxy
+sudo linux/settings/sensors/install.sh files &quot;$PWD/sensors&quot;
+sudo linux/settings/sensors/install.sh packages
+sudo linux/settings/sensors/install.sh hub &quot;$PWD/assets/tb-sensors-aarch64&quot; &quot;$PWD/assets/hexagonrpc-0.5.0-2.tb371fc1.aarch64.rpm&quot;
+sudo tb-sensors wait 40 hall accel gyro mag ambient_light
+</code></pre>
+<p>Run monitor-sensor and sudo tb-sensors lid --print separately. Use Ctrl+C after each observation. Then run sudo linux/settings/sensors/install.sh cover and follow its printed user service instructions. For repeated crashes stop hexagonrpcd-sdsp and inspect journalctl -u hexagonrpcd-sdsp. Avoid repeated DSP restarts.</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/sensors.md">FastRPC / SLPI</a></p>
+<h3>Fingerprint, input and vibration</h3>
+<p>Use this unit’s goodixfp.mdt and b00 through b07. Keep a conventional login method. Verify only after enrolling a finger for Linux. Android enrollment is separate.</p>
+<pre><code class="language-sh">sudo install -d /usr/lib/firmware/lenovo/tb371fc
+sudo install -m 0644 goodix/goodixfp.* /usr/lib/firmware/lenovo/tb371fc/
+sudo dnf5 install ./assets/libfprint-1.94.100-1.fc45.tb371fc1.aarch64.rpm fprintd
+sudo install -D -m 0644 linux/userspace/libfprint-tb371fc/fprintd-tb371fc.conf /usr/lib/systemd/system/fprintd.service.d/tb371fc.conf
+sudo systemctl daemon-reload
+fprintd-list &quot;$USER&quot;
+</code></pre>
+<p>Enroll through GNOME Users and run fprintd-verify for a match and a rejection before following the lock-screen instructions. Adopting existing templates needs a separately built tb371fc-fp-adopt. Vendor matching parameters are private. Recheck the driver version after Fedora updates.</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/userspace/libfprint-tb371fc/README.md">libfprint</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/fingerprint.md">Goodix</a></p>
+<p>Tap all corners, draw continuous pen strokes and change refresh rates. Check for double rotation. Test typing, lid blanking and lock on reopen. Test the motor with a short pulse, then install feedbackd and the device rule for applications.</p>
+<pre><code class="language-sh">sudo python3 linux/tools/rumble.py 200
+sudo dnf install feedbackd
+sudo install -m 0644 linux/settings/haptics/udev/72-tb371fc-haptics.rules /etc/udev/rules.d/
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/haptics.md">FF_RUMBLE</a></p>
+<h3>NPU230 · npuc · ggml</h3>
+<p>Load the signed modules and check device permissions. Leave debug_map_at off to avoid tainting the kernel. Build npuc and the ggml plugin separately.</p>
+<pre><code class="language-sh">sudo modprobe npucc-sm8250
+sudo modprobe qcom_npu
+ls -l /dev/accel/accel0
+</code></pre>
+<p>From linux/npu/compiler on the build host, use Rust with edition 2024 support to generate a fixture. Transfer the static npuc and the entire cases/kv2_16 directory to the tablet.</p>
+<pre><code class="language-sh">rustup target add aarch64-unknown-linux-musl
+RUSTFLAGS=&quot;-C linker=rust-lld&quot; cargo build --release --target aarch64-unknown-linux-musl
+cargo run --release --example transformer_kv -- cases
+</code></pre>
+<p>Put npuc on the tablet PATH and enter kv2_16. Verify the compile hash against this exact fixture before checking. Require 20 feedback steps with byte equality and no new SMMU errors or AVCs.</p>
+<pre><code class="language-sh">npuc compile graph.txt plan
+timeout 15 npuc check graph.txt 5c66708a0a7de948 --feedback in0,in1,in2,in3,in4
+</code></pre>
+<p>Follow the ggml instructions below to set GGML_SRC and run ./build.sh aarch64 in linux/npu/ggml-backend. Transfer the test, plugin and matching shared libraries together. Run from their directory and check scheduler placement and cosine error. Reference mode exercises software only.</p>
+<pre><code class="language-sh">unset GGML_QCOM_NPU_REFERENCE
+timeout 30 ./ggml-npu-test ./libggml-qcom-npu.so verify
+</code></pre>
+<p><a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/npu.md">NPU230</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/npu/compiler/README.md">npuc</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/ggml-backend.md">ggml</a></p>
+<h2 id="part-7">6 · Diagnose and restore</h2>
+<ul>
+<li><p>Only Android listed? Check entries/fedora.conf on exFAT and the btrfs subvolume. Never benchmark writes on the whole card.</p>
+</li>
+<li><p>For signature errors rebuild with Image, DTB and modules from one archive. Check the read-only modules mount. Keep forced signatures enabled.</p>
+</li>
+<li><p>For policy failures wait for relabeling first. Temporarily add options enforcing=0 on its own line in the card’s fedora.conf. Remove it after repair and recheck Enforcing.</p>
+</li>
+<li><p>Returning to the menu after selecting Android can indicate boot-recovery in misc. The menu only clears a bare request. Inspect read-only below. Stop on status or arguments and consult upstream diagnostics. Never manually zero misc.</p>
+</li>
+</ul>
+<pre><code class="language-sh">sudo head -c 32 /dev/disk/by-partlabel/misc | tr -d &#39;\0&#39;
+</code></pre>
+<p>For rollback use the original host directory. Verify the backup and recheck device identity, slot A and partition size in Fastboot. Proceed only if all match.</p>
+<pre><code class="language-sh">sha256sum -c original.sha256
+fastboot devices
+fastboot getvar current-slot
+fastboot getvar partition-size:recovery_a
+</code></pre>
+<pre><code class="language-sh">sha256sum -c original.sha256 &amp;&amp; fastboot flash recovery_a recovery_a.original &amp;&amp; fastboot reboot
+</code></pre>
+<p>After Android boots repeat the full readback, using cmp recovery_a.original readback.img. If it differs, leave all other slots and partitions alone. Retain the backup and sanitized error information.</p>
+<p><a href="https://github.com/cyjin-yl/tb371fc-index/blob/main/docs/pitfalls.md">Pitfalls</a> · <a href="https://github.com/cyjin-yl/tb371fc-mainline/blob/v7.3.11-tb371fc.97/docs/debugging.md">Debugging</a></p>
+</article></div></main><footer><h2>Source & releases</h2><div><a href="https://github.com/cyjin-yl/tb371fc-index">tb371fc-index<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/tb371fc-mainline">tb371fc-mainline<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/TB371FC-6.12">TB371FC-6.12<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/UniXNU-tb371fc">UniXNU-tb371fc<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/sosetta">sosetta<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/qemu-tb371fc">qemu-tb371fc<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a><a href="https://github.com/cyjin-yl/tb371fc-mainline/releases/tag/v7.3.11-tb371fc.97">v7.3.11-tb371fc.97 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a></div>
+      <small>2026-12-26 &nbsp; · &nbsp; <a href="https://github.com/cyjin-yl/tb371fc.cyjin.dev">Site source · AGPL-3.0-only</a> &nbsp; · &nbsp; <a href="/proto-license.txt">Proto-UI · MIT</a></small></footer></body></html>
